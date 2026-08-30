@@ -111,15 +111,21 @@ async def select_contract_mcp(session, contracts: list, delta_low: float, delta_
 
     best = max(candidates, key=lambda x: x["bid"])
     print(f"Selected {best['contract']['symbol']} — delta {best['delta']:.3f}, bid ${best['bid']:.2f}")
-    return best["contract"], best["bid"]
+    return best["contract"], best["bid"], best["delta"]
 
+async def get_open_orders_mcp(session):
+    result = await call_tool(session, "get_orders", {"status": "open"})
+    data = result.get("data", {})
+    if isinstance(data, list):
+        return data
+    return data.get("result", [])
 
 async def get_positions_mcp(session):
     result = await call_tool(session, "get_all_positions", {})
     data = result.get("data", {})
     if isinstance(data, list):
         return data
-    return data.get("positions", [])
+    return data.get("result", [])
 
 async def place_option_order_mcp(session, symbol: str, qty: int, side: str, limit_price: float):
     result = await call_tool(session, "place_option_order", {

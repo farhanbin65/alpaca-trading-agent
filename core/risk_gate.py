@@ -1,7 +1,7 @@
 from config import TICKER, MAX_ACCOUNT_PCT_PER_TRADE
 
 
-def passes_risk_gate_mcp(contract: dict, account_info: dict, open_positions: list) -> tuple[bool, str]:
+def passes_risk_gate_mcp(contract: dict, account_info: dict, open_positions: list, open_orders: list) -> tuple[bool, str]:
     strike = float(contract["strike_price"])
     capital_required = strike * 100
 
@@ -18,5 +18,10 @@ def passes_risk_gate_mcp(contract: dict, account_info: dict, open_positions: lis
         symbol = p.get("symbol", "") if isinstance(p, dict) else str(p)
         if symbol.startswith(TICKER):
             return False, "Already have an open position on this ticker"
+
+    for o in open_orders:
+        symbol = o.get("symbol", "") if isinstance(o, dict) else str(o)
+        if symbol.startswith(TICKER):
+            return False, "Already have an open (unfilled) order on this ticker"
 
     return True, "OK"
