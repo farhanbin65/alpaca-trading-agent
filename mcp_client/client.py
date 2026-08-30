@@ -1,11 +1,11 @@
 """
 MCP client wrapper for Alpaca's official MCP server (v2).
-Launches the server as a subprocess (same way Claude Desktop / Cursor do)
-and exposes simple async functions your agents can call.
+Launches the server once per run and reuses the session across all calls.
 """
 
 import os
 import json
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -25,50 +25,109 @@ SERVER_PARAMS = StdioServerParameters(
 
 @asynccontextmanager
 async def mcp_session():
-    """Opens a session with the Alpaca MCP server for the duration of a call."""
+    """Open ONE session — use this once per script run, not once per call."""
     async with stdio_client(SERVER_PARAMS) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             yield session
 
 
-async def call_tool(tool_name: str, arguments: dict):
-    """Call any Alpaca MCP tool by name and return parsed JSON result."""
-    async with mcp_session() as session:
-        result = await session.call_tool(tool_name, arguments=arguments)
-        text = result.content[0].text
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            return text
+async def call_tool(session: ClientSession, tool_name: str, arguments: dict):
+    result = await session.call_tool(tool_name, arguments=arguments)
+    text = result.content[0].text
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"MCP tool '{tool_name}' returned non-JSON: {text}")
+
+    if isinstance(parsed, dict) and "error" in parsed:
+        raise RuntimeError(f"MCP tool '{tool_name}' error: {parsed['error']}")
+
+    return parsed
 
 
-# ── Convenience wrappers matching your existing core/ functions ──
+async def get_account_info_mcp(session):
+    result = await call_tool(session, "get_account_info", {})
+    return result["data"]
 
-async def get_account_info_mcp():
-    return await call_tool("get_account_info", {})
 
+async def get_candidate_puts_mcp(session, ticker: str, min_days: int, max_days: int):
+    today = datetime.now().date()
+    min_exp = (today + timedelta(days=min_days)).isoformat()
+    max_exp = (today + timedelta(days=max_days)).isoformat()
 
-async def get_option_contracts_mcp(underlying_symbol: str, expiration_date_gte: str, expiration_date_lte: str, contract_type: str = "put"):
-    return await call_tool("get_option_contracts", {
-        "underlying_symbols": [underlying_symbol],
-        "expiration_date_gte": expiration_date_gte,
-        "expiration_date_lte": expiration_date_lte,
-        "type": contract_type,
+    result = await call_tool(session, "get_option_contracts", {
+        "underlying_symbols": [ticker],
+        "expiration_date_gte": min_exp,
+        "expiration_date_lte": max_exp,
+        "type": "put",
         "status": "active",
     })
+    return result["data"].get("option_contracts", [])
 
 
-async def get_option_snapshot_mcp(symbol: str):
-    return await call_tool("get_option_snapshot", {"symbol_or_symbols": symbol})
+async def get_snapshots_batch_mcp(session, symbols: list[str]):
+    """One call for all symbols — Alpaca accepts comma-separated symbols."""
+    symbols_param = ",".join(symbols)
+    result = await call_tool(session, "get_option_snapshot", {"symbols": symbols_param})
+    return result["data"].get("snapshots", {})
 
 
-async def place_option_order_mcp(symbol: str, qty: int, side: str, limit_price: float):
-    return await call_tool("place_option_order", {
+async def select_contract_mcp(session, contracts: list, delta_low: float, delta_high: float):
+    symbols = [c["symbol"] for c in contracts]
+    snapshots = await get_snapshots_batch_mcp(session, symbols)
+
+    candidates = []
+    skipped_no_greeks = 0
+    for c in contracts:
+        symbol = c["symbol"]
+        snap = snapshots.get(symbol)
+        if not snap:
+            continue
+
+        greeks = snap.get("greeks")
+        if not greeks or greeks.get("delta") is None:
+            skipped_no_greeks += 1
+            continue
+
+        delta = abs(greeks["delta"])
+        if not (delta_low <= delta <= delta_high):
+            continue
+
+        quote = snap.get("latestQuote")
+        if not quote:
+            continue
+
+        bid = float(quote.get("bp", 0))
+        if bid <= 0:
+            continue
+
+        candidates.append({"contract": c, "delta": delta, "bid": bid})
+
+    print(f"{skipped_no_greeks} contracts had no greeks data (likely thin/no open interest)")
+
+    if not candidates:
+        return None
+
+    best = max(candidates, key=lambda x: x["bid"])
+    print(f"Selected {best['contract']['symbol']} — delta {best['delta']:.3f}, bid ${best['bid']:.2f}")
+    return best["contract"], best["bid"]
+
+
+async def get_positions_mcp(session):
+    result = await call_tool(session, "get_all_positions", {})
+    data = result.get("data", {})
+    if isinstance(data, list):
+        return data
+    return data.get("positions", [])
+
+async def place_option_order_mcp(session, symbol: str, qty: int, side: str, limit_price: float):
+    result = await call_tool(session, "place_option_order", {
         "symbol": symbol,
-        "qty": qty,
-        "side": side,           # "sell" or "buy"
+        "qty": str(qty),
+        "side": side,
         "type": "limit",
         "time_in_force": "day",
-        "limit_price": limit_price,
+        "limit_price": str(limit_price),
     })
+    return result["data"]
