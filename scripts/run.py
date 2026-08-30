@@ -7,10 +7,12 @@ from mcp_client.client import (
     select_contract_mcp,
     get_positions_mcp,
     get_open_orders_mcp,
+    get_news_mcp,
     place_option_order_mcp,
 )
 from core.risk_gate import passes_risk_gate_mcp
 from core.logger import log_decision
+from agents.sentiment_agent import get_sentiment_signal
 from config import TICKER, MIN_DAYS_TO_EXPIRY, MAX_DAYS_TO_EXPIRY, TARGET_DELTA_LOW, TARGET_DELTA_HIGH
 
 
@@ -30,8 +32,11 @@ async def run():
         contract, bid_price, delta = selected
         strike = float(contract["strike_price"])
 
-        # find the delta we just matched on, for logging (select_contract_mcp already printed it)
-        # re-derive from contract snapshot would be redundant, so pull from the selection step instead
+        # Sentiment analyst — informational only, does not gate the trade
+        news = await get_news_mcp(session, TICKER)
+        sentiment = get_sentiment_signal(TICKER, news)
+        print(f"Sentiment: {sentiment['signal']} (confidence {sentiment['confidence']}) — {sentiment['reasoning']}")
+
         positions = await get_positions_mcp(session)
         open_orders = await get_open_orders_mcp(session)
         ok, reason = passes_risk_gate_mcp(contract, account_info, positions, open_orders)
@@ -48,6 +53,9 @@ async def run():
                 account_portfolio_value=float(account_info["portfolio_value"]),
                 decision="REJECTED",
                 reason=reason,
+                sentiment_signal=sentiment["signal"],
+                sentiment_confidence=sentiment["confidence"],
+                sentiment_reasoning=sentiment["reasoning"],
             )
             return
 
@@ -72,8 +80,11 @@ async def run():
             decision="EXECUTED",
             reason="Passed risk gate",
             order_id=order_id,
+            sentiment_signal=sentiment["signal"],
+            sentiment_confidence=sentiment["confidence"],
+            sentiment_reasoning=sentiment["reasoning"],
         )
 
 
 if __name__ == "__main__":
-    asyncio.run(run())  
+    asyncio.run(run())

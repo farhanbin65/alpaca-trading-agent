@@ -22,6 +22,9 @@ def log_decision(
     decision: str,        # "EXECUTED" or "REJECTED"
     reason: str,
     order_id: str = None,
+    sentiment_signal: str = None,
+    sentiment_confidence: float = None,
+    sentiment_reasoning: str = None,
 ):
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -36,6 +39,9 @@ def log_decision(
         "decision": decision,
         "reason": reason,
         "order_id": order_id,
+        "sentiment_signal": sentiment_signal,
+        "sentiment_confidence": sentiment_confidence,
+        "sentiment_reasoning": sentiment_reasoning,
     }
 
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

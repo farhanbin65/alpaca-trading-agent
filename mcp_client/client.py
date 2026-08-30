@@ -45,6 +45,10 @@ async def call_tool(session: ClientSession, tool_name: str, arguments: dict):
 
     return parsed
 
+async def get_news_mcp(session, ticker: str, limit: int = 10):
+    result = await call_tool(session, "get_news", {"symbols": ticker, "limit": limit})
+    data = result.get("data", {})
+    return data.get("news", [])
 
 async def get_account_info_mcp(session):
     result = await call_tool(session, "get_account_info", {})
